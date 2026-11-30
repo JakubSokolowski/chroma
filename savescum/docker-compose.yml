@@ -1,0 +1,41 @@
+name: chroma-hunt
+
+services:
+  chroma:
+    image: chromadb/chroma:latest
+    user: "0:0"
+    entrypoint: ["/usr/local/bin/chroma"]
+    command: ["run", "/config.yaml"]
+    environment:
+      ANONYMIZED_TELEMETRY: "false"
+      TOKIO_WORKER_THREADS: "2"
+    volumes:
+      - chroma_data:/data
+    ports:
+      - "8000:8000"
+
+  driver:
+    build:
+      context: ./driver
+      dockerfile: Dockerfile
+    environment:
+      CHROMA_URL: "http://chroma:8000"
+    depends_on:
+      chroma:
+        condition: service_started
+    labels:
+      savescum.role: driver
+      savescum.setup_complete: manual
+      savescum.faults.target: "false"
+      savescum.faults.initial_delay_ms: "300"
+      savescum.faults.min_interval_ms: "400"
+      savescum.faults.max_interval_ms: "1200"
+      savescum.faults.restart_delay_ms: "150"
+      savescum.faults.clock_jump_min_ms: "2000"
+      savescum.faults.clock_jump_max_ms: "15000"
+      savescum.faults.power_loss_mode: "mixed"
+      savescum.faults.power_loss_volume_mib: "96"
+      savescum.faults.swarm: "true"
+
+volumes:
+  chroma_data: {}
