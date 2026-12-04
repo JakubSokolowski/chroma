@@ -97,9 +97,10 @@ async function initCollection(): Promise<string> {
 
 await waitForReady();
 const COL_ID = await initCollection();
+const prepared = await sdk.prepareWorkload({ defaultEngine: "swarm" });
 sdk.setupComplete();
 await sdk.flush();
-console.log("driver: setup_complete sent, starting Chroma workload");
+console.log(`driver: setup_complete sent, starting Chroma ${prepared.engine} workload`);
 
 // Confirmed append-only records
 const ackedRecords = new Map<string, { tag: string; doc: string; vec: number[] }>();
@@ -371,24 +372,81 @@ async function opVerify(): Promise<void> {
   }
 }
 
-async function workerLoop(workerId: number): Promise<void> {
+const WORKLOAD_FEATURES = ["add_records", "mono_upsert", "slot_lifecycle"] as const;
+type WorkloadFeature = (typeof WORKLOAD_FEATURES)[number];
+
+async function workerLoop(
+  workerId: number,
+  enabled: Record<WorkloadFeature, boolean>
+): Promise<void> {
   while (true) {
-    const roll = sdk.randomInt(100);
-    if (roll < 36) {
-      await opAdd(workerId);
-    } else if (roll < 58) {
-      await opMonoUpsert(workerId);
-    } else if (roll < 76) {
-      await opSlotLifecycle();
-    } else {
-      await opVerify();
-    }
+    const weighted: Array<readonly [number, () => Promise<void>]> = [];
+    if (enabled.add_records) weighted.push([36, () => opAdd(workerId)]);
+    if (enabled.mono_upsert) weighted.push([22, () => opMonoUpsert(workerId)]);
+    if (enabled.slot_lifecycle) weighted.push([18, () => opSlotLifecycle()]);
+    weighted.push([24, () => opVerify()]);
+    const action = sdk.drawWeighted(weighted);
+    await action();
     await Bun.sleep(sdk.randomInt(12) + 4);
   }
 }
 
-const workers: Promise<void>[] = [];
-for (let w = 1; w <= WORKER_COUNT; w++) {
-  workers.push(workerLoop(w));
+if (prepared.engine === "legacy") {
+  sdk.explore("workload_engine", "legacy");
+  const allOn: Record<WorkloadFeature, boolean> = {
+    add_records: true,
+    mono_upsert: true,
+    slot_lifecycle: true,
+  };
+  await Promise.all(
+    Array.from({ length: WORKER_COUNT }, (_, i) => workerLoop(i + 1, allOn))
+  );
+} else if (prepared.engine === "swarm") {
+  sdk.explore("workload_engine", "swarm");
+  const features = sdk.swarmFeatures(WORKLOAD_FEATURES, {
+    minActive: 1,
+    allOnProbability: 0.15,
+  });
+  await Promise.all(
+    Array.from({ length: WORKER_COUNT }, (_, i) => workerLoop(i + 1, features))
+  );
+} else {
+  await sdk.runWorkload({
+    prepared,
+    stepCount: 1000,
+    initialState: () => ({ step: 0 }),
+    rules: {
+      add_records: {
+        weight: 3,
+        apply: async (ctx, s) => {
+          const w = ctx.drawInt(1, WORKER_COUNT);
+          await opAdd(w);
+          s.step += 1;
+        },
+      },
+      mono_upsert: {
+        weight: 2,
+        apply: async (ctx, s) => {
+          const w = ctx.drawInt(1, WORKER_COUNT);
+          await opMonoUpsert(w);
+          s.step += 1;
+        },
+      },
+      slot_lifecycle: {
+        weight: 2,
+        apply: async (_ctx, s) => {
+          await opSlotLifecycle();
+          s.step += 1;
+        },
+      },
+    },
+    invariants: {
+      verify: {
+        pauseFaults: true,
+        check: async () => {
+          await opVerify();
+        },
+      },
+    },
+  });
 }
-await Promise.all(workers);
