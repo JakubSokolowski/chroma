@@ -1,6 +1,6 @@
 FROM debian:bookworm-slim
 
-ARG BUN_VERSION=1.3.13
+ARG BUN_VERSION=1.4.5
 ARG HEGEL_VERSION=0.6.3
 
 RUN apt-get update \
