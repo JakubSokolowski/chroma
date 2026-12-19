@@ -1,4 +1,4 @@
-import * as sdk from "./savescum.ts";
+import * as sdk from "@jakubsokolowski/savescum";
 
 const CHROMA_URL = (process.env.CHROMA_URL ?? "http://chroma:8000").replace(/\/+$/, "");
 const BASE = "/api/v2/tenants/default_tenant/databases/default_database";
